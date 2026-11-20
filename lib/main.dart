@@ -1,4 +1,8 @@
 
+import 'widgets/edit_profile_screen.dart';
+import 'widgets/admin_dashboard_screen.dart';
+import 'widgets/auth_screen.dart';
+import 'services/auth_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
@@ -11,12 +15,40 @@ const Color appLightPurple = Color(0xFFF3ECFF);
 const Color appWhite = Color(0xFFFFFFFF);
 const Color appGreen = appPurple;
 
-void main() {
-  runApp(const LokalTranslateApp());
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  final authService = AuthService();
+  final bool isLoggedIn = await authService.tryAutoLogin();
+
+  runApp(LokalTranslateApp(initialLoggedIn: isLoggedIn));
 }
 
-class LokalTranslateApp extends StatelessWidget {
-  const LokalTranslateApp({super.key});
+class LokalTranslateApp extends StatefulWidget {
+  final bool initialLoggedIn;
+
+  const LokalTranslateApp({super.key, this.initialLoggedIn = false});
+
+  @override
+  State<LokalTranslateApp> createState() => _LokalTranslateAppState();
+  
+}
+
+class _LokalTranslateAppState extends State<LokalTranslateApp> {
+  late bool isLoggedIn;
+
+  @override
+  void initState() {
+    super.initState();
+    isLoggedIn = widget.initialLoggedIn;
+  }
+  Future<void> _handleLogout() async {
+    await AuthService().logout();
+    if (!mounted) return;
+    setState(() {
+      isLoggedIn = false;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -24,21 +56,28 @@ class LokalTranslateApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: 'LokalTranslate',
       theme: ThemeData(
-  useMaterial3: true,
-  colorScheme: ColorScheme.fromSeed(
-    seedColor: appPurple,
-    brightness: Brightness.light,
-  ),
-  scaffoldBackgroundColor: appBackground,
-  fontFamily: 'Arial',
-),
-      home: const MainNavigationScreen(),
+        useMaterial3: true,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: appPurple,
+          brightness: Brightness.light,
+        ),
+      ),
+      home: isLoggedIn
+          ? MainNavigationScreen(onLogout: _handleLogout)
+          : AuthScreen(
+              onLoginSuccess: () {
+                setState(() {
+                  isLoggedIn = true;
+                });
+              },
+            ),
     );
   }
 }
 
 class MainNavigationScreen extends StatefulWidget {
-  const MainNavigationScreen({super.key});
+  final VoidCallback onLogout;
+  const MainNavigationScreen({super.key, required this.onLogout});
 
   @override
   State<MainNavigationScreen> createState() =>
@@ -50,12 +89,24 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   int selectedIndex = 0;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    if (AuthService().currentUser?.role == 'admin') {
+      return AdminDashboardScreen(onLogout: widget.onLogout);
+    }
+
     final screens = [
       const HomeScreen(),
       const HistoryScreen(),
       const FavouritesScreen(),
-      const SettingsScreen(),
+      SettingsScreen(onLogout: widget.onLogout),
     ];
 
     return LayoutBuilder(
@@ -351,7 +402,7 @@ Container(
     ),
     boxShadow: [
       BoxShadow(
-        color: const Color(0xFF68439A).withOpacity(0.06),
+        color: const Color(0xFF68439A).withValues(alpha: 0.06),
         blurRadius: 20,
         offset: const Offset(0, 8),
       ),
@@ -365,7 +416,7 @@ Container(
         children: [
           Expanded(
             child: DropdownButtonFormField<String>(
-              value: sourceLanguage,
+              initialValue: sourceLanguage,
               isExpanded: true,
               decoration: const InputDecoration(
                 labelText: 'From',
@@ -393,7 +444,7 @@ Container(
           ),
           Expanded(
             child: DropdownButtonFormField<String>(
-              value: targetLanguage,
+              initialValue: targetLanguage,
               isExpanded: true,
               decoration: const InputDecoration(
                 labelText: 'To',
@@ -616,6 +667,8 @@ Container(
                             ClipboardData(text: translationResult!),
                           );
 
+                          if (!context.mounted) return;
+
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
                               content: Text(
@@ -668,9 +721,6 @@ Container(
     );
   }
 }
-
-// HISTORY SCREEN
-
 class HistoryScreen extends StatelessWidget {
   const HistoryScreen({super.key});
 
@@ -678,13 +728,11 @@ class HistoryScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return const EmptyStateScreen(
       icon: Icons.history,
-      title: 'Your translation history',
-      message: 'Your previous translations will appear here.',
+      title: 'No translation history yet',
+      message: 'Your translated phrases will appear here.',
     );
   }
 }
-
-// FAVOURITES SCREEN
 
 class FavouritesScreen extends StatelessWidget {
   const FavouritesScreen({super.key});
@@ -692,17 +740,16 @@ class FavouritesScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return const EmptyStateScreen(
-      icon: Icons.favorite_outline,
-      title: 'Your favourites',
-      message: 'Save translations you love and find them here.',
+      icon: Icons.star_border,
+      title: 'No saved favourites',
+      message: 'Tap the star icon on any translation to save it here.',
     );
   }
 }
 
-// SETTINGS SCREEN
-
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
+  final VoidCallback onLogout;
+  const SettingsScreen({super.key, required this.onLogout});
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -713,6 +760,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final user = AuthService().currentUser;
+
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
@@ -729,6 +778,120 @@ class _SettingsScreenState extends State<SettingsScreen> {
           style: TextStyle(color: Colors.black54),
         ),
         const SizedBox(height: 24),
+
+        // Kad Profil Pengguna
+        Card(
+          color: appLightPurple,
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: 26,
+                  backgroundColor: appPurple,
+                  backgroundImage: (user?.profilePictureUrl != null &&
+                          user!.profilePictureUrl!.isNotEmpty)
+                      ? NetworkImage(user.profilePictureUrl!)
+                      : null,
+                  child: (user?.profilePictureUrl == null ||
+                          user!.profilePictureUrl!.isEmpty)
+                      ? Text(
+                          (user?.fullName.isNotEmpty == true)
+                              ? user!.fullName[0].toUpperCase()
+                              : 'U',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        )
+                      : null,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        user?.fullName ?? 'Pengguna LokalTranslate',
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: appDarkPurple,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        user?.email ?? '',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: Colors.black54,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+  onPressed: () async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => EditProfileScreen(
+          onAccountDeleted: () {
+            widget.onLogout();
+          },
+        ),
+      ),
+    );
+    await AuthService().tryAutoLogin();
+    if (mounted) {
+      setState(() {});
+    }
+  },
+  icon: const Icon(Icons.edit_outlined, color: appPurple),
+  tooltip: 'Edit Profile',
+),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        if (user?.role == 'admin') ...[
+          Card(
+            color: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: const BorderSide(color: appPurple, width: 1.2),
+            ),
+            child: ListTile(
+              leading: const Icon(Icons.admin_panel_settings, color: appPurple),
+              title: const Text(
+                'Admin Dashboard',
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  color: appDarkPurple,
+                ),
+              ),
+              subtitle: const Text('Rekod akaun & polisi auto-delete 5 tahun'),
+              trailing: const Icon(Icons.chevron_right, color: appPurple),
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => const AdminDashboardScreen(),
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
+
+        // Kad Pilihan Bahasa
         Card(
           color: Colors.white,
           child: Padding(
@@ -748,7 +911,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
-                  value: preferredLanguage,
+                  initialValue: preferredLanguage,
                   decoration: const InputDecoration(
                     border: OutlineInputBorder(),
                   ),
@@ -773,12 +936,66 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
         const SizedBox(height: 12),
+
+        // Kad Tentang Aplikasi
         const Card(
           color: Colors.white,
           child: ListTile(
             leading: Icon(Icons.info_outline, color: appGreen),
             title: Text('About LokalTranslate'),
             subtitle: Text('Translate Malaysian slang naturally.'),
+          ),
+        ),
+        const SizedBox(height: 24),
+
+        // Butang Log Keluar
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: () async {
+              final confirm = await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: const Text('Log Keluar'),
+                  content: const Text(
+                    'Adakah anda pasti mahu log keluar dari akaun ini?',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('Batal'),
+                    ),
+                    ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.red,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: const Text('Log Keluar'),
+                    ),
+                  ],
+                ),
+              );
+
+              if (confirm == true) {
+                widget.onLogout();
+              }
+            },
+            icon: const Icon(Icons.logout, color: Colors.red),
+            label: const Text(
+              'Log Keluar',
+              style: TextStyle(
+                color: Colors.red,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            style: OutlinedButton.styleFrom(
+              side: const BorderSide(color: Colors.red),
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
           ),
         ),
       ],
