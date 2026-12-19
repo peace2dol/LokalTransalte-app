@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../abbreviation_normalizer.dart';
 import '../contextual_translator.dart';
@@ -24,11 +25,16 @@ class MainScreen extends StatefulWidget {
 }
 
 class _MainScreenState extends State<MainScreen> {
-  final LanguageConfig _languageConfig = LanguageConfig();
   final TextEditingController _textController = TextEditingController();
+  final LanguageConfig _languageConfig = LanguageConfig();
 
   String _normalizedText = '';
   List<String> _replacementBadges = [];
+
+  Timer? _debounce;
+  bool _isNormalizing = false;
+  bool _usedAiNormalization = false;
+
   String _selectedTone = 'casual'; // 'casual' or 'formal'
   ContextualTranslationResult? _translationResult;
 
@@ -37,6 +43,11 @@ class _MainScreenState extends State<MainScreen> {
     code: '-',
     details: 'Type or tap a sample sentence below to detect & normalize.',
   );
+
+  static const Color _primaryPurple = Color(0xFF6D28D9);
+  static const Color _accentPurple = Color(0xFF7C3AED);
+  static const Color _softLavender = Color(0xFFF3E8FF);
+  static const Color _lightSurface = Color(0xFFFAF8FF);
 
   static const Set<String> _malayAndManglishWords = {
     'saya', 'aku', 'awak', 'kau', 'hang', 'kita', 'kami', 'mereka', 'dia',
@@ -48,7 +59,7 @@ class _MainScreenState extends State<MainScreen> {
     'sangat', 'sgt', 'sudah', 'dah', 'belum', 'blm', 'lah', 'la', 'lor', 'lo',
     'meh', 'kan', 'je', 'jerr', 'pun', 'ada', 'xda', 'xde', 'takde', 'tiada',
     'betul', 'btl', 'salah', 'tau', 'tahu', 'faham', 'phm', 'dekat', 'dkt',
-    'sekarang', 'skrg', 'hari', 'hrini', 'datang', 'dtg'
+    'sekarang', 'skrg', 'hari', 'hrini', 'datang', 'dtg',
   };
 
   static const Set<String> _englishWords = {
@@ -63,14 +74,14 @@ class _MainScreenState extends State<MainScreen> {
     'sure', 'confirm', 'free', 'busy', 'call', 'msg', 'message', 'text',
     'check', 'send', 'reply', 'meet', 'lunch', 'dinner', 'break', 'class',
     'lecture', 'lab', 'assignment', 'submit', 'late', 'early', 'ready',
-    'done', 'cancel', 'change', 'try', 'help', 'sorry', 'tq', 'one', 'way'
+    'done', 'cancel', 'change', 'try', 'help', 'sorry', 'tq', 'one', 'way',
   };
 
   static const Set<String> _pinyinWords = {
     'ni', 'hao', 'wo', 'shi', 'de', 'le', 'ma', 'bu', 'hen', 'zai', 'you',
     'he', 'ren', 'yao', 'chi', 'fan', 'qu', 'lai', 'kan', 'ting', 'shuo',
     'xie', 'xiang', 'yang', 'wei', 'bei', 'shang', 'shenme', 'zenme', 'keyi',
-    'mei', 'meiyou', 'dajia', 'pengyou', 'laoshi', 'tongxue', 'mingtian', 'jintian'
+    'mei', 'meiyou', 'dajia', 'pengyou', 'laoshi', 'tongxue', 'mingtian', 'jintian',
   };
 
   static const List<String> _demoSamples = [
@@ -79,14 +90,6 @@ class _MainScreenState extends State<MainScreen> {
     '没关系 lah, semua boleh settle one.',
     'saya tak sure',
     'wo yao chi fan',
-  ];
-
-  static const List<Color> _chipColors = [
-    Color(0xFFE0F2FE),
-    Color(0xFFFEF3C7),
-    Color(0xFFF3E8FF),
-    Color(0xFFDCFCE7),
-    Color(0xFFFFE4E6),
   ];
 
   DetectedLanguageResult _analyzeLanguage(String text) {
@@ -100,9 +103,10 @@ class _MainScreenState extends State<MainScreen> {
     }
 
     final hasChineseChars = RegExp(r'[\u4e00-\u9fff]').hasMatch(trimmed);
-    final hasPinyinTones =
-        RegExp(r'[āáǎàēéěèīíǐìōóǒòūúǔǖǘǚǜ]', caseSensitive: false)
-            .hasMatch(trimmed);
+    final hasPinyinTones = RegExp(
+      r'[āáǎàēéěèīíǐìōóǒòūúǔǖǘǚǜ]',
+      caseSensitive: false,
+    ).hasMatch(trimmed);
 
     final tokens = RegExp(r'[a-zA-Z]+')
         .allMatches(trimmed.toLowerCase())
@@ -162,48 +166,69 @@ class _MainScreenState extends State<MainScreen> {
     );
   }
 
-  Color _accentColorForCode(String code) {
-    if (code.startsWith('zh')) return Colors.deepPurple;
-    if (code.contains('+')) return Colors.deepOrange;
-    if (code == 'ms') return Colors.teal;
-    if (code == 'en') return Colors.blue;
-    return Colors.indigo;
-  }
-
   void _onInputChanged(String text) {
+    _debounce?.cancel();
     final trimmed = text.trim();
-    final normalizedOutput =
-        trimmed.isEmpty ? '' : AbbreviationNormalizer.normalizeText(trimmed);
 
-    final List<String> changeBadges = [];
-    if (trimmed.isNotEmpty) {
-      for (final match in RegExp(r'[a-zA-Z]+').allMatches(trimmed)) {
-        final rawWord = match.group(0)!;
-        final cleanRaw = rawWord.toLowerCase();
-        final expanded = AbbreviationNormalizer.slangMap[cleanRaw];
-        if (expanded != null && rawWord != expanded) {
-          changeBadges.add('$rawWord → $expanded');
-        }
-      }
+    if (trimmed.isEmpty) {
+      setState(() {
+        _normalizedText = '';
+        _replacementBadges = [];
+        _isNormalizing = false;
+        _usedAiNormalization = false;
+        _detectedResult = const DetectedLanguageResult(
+          label: 'Waiting for input...',
+          code: '-',
+          details: 'Type or tap a sample sentence below to detect & normalize.',
+        );
+        _translationResult = null;
+      });
+      return;
     }
 
-    final langResult = _analyzeLanguage(
-      normalizedOutput.isNotEmpty ? normalizedOutput : text,
-    );
+    setState(() => _isNormalizing = true);
 
-    final translation = normalizedOutput.isEmpty
-        ? null
-        : ContextualTranslator.translate(
-            normalizedText: normalizedOutput,
-            targetLanguageCode: _languageConfig.selectedLanguageCode,
-            contextTone: _selectedTone,
-          );
+    _debounce = Timer(const Duration(milliseconds: 600), () async {
+      try {
+        final normResult =
+            await AbbreviationNormalizer.normalizeWithAi(trimmed);
+        if (!mounted || _textController.text.trim() != trimmed) return;
 
-    setState(() {
-      _normalizedText = normalizedOutput;
-      _replacementBadges = changeBadges;
-      _detectedResult = langResult;
-      _translationResult = translation;
+        final badges = normResult.replacements.entries
+            .map((e) => '${e.key} → ${e.value}')
+            .toList();
+
+        final langResult = _analyzeLanguage(
+          normResult.normalizedText.isNotEmpty
+              ? normResult.normalizedText
+              : trimmed,
+        );
+
+        final translation = normResult.normalizedText.isEmpty
+            ? null
+            : ContextualTranslator.translate(
+                normalizedText: normResult.normalizedText,
+                targetLanguageCode: _languageConfig.selectedLanguageCode,
+                contextTone: _selectedTone,
+              );
+
+        setState(() {
+          _normalizedText = normResult.normalizedText;
+          _replacementBadges = badges;
+          _usedAiNormalization = normResult.usedAi;
+          _isNormalizing = false;
+          _detectedResult = langResult;
+          _translationResult = translation;
+        });
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _isNormalizing = false;
+          _usedAiNormalization = false;
+          _replacementBadges = [];
+          _normalizedText = 'AI normalization failed: $e';
+        });
+      }
     });
   }
 
@@ -219,623 +244,506 @@ class _MainScreenState extends State<MainScreen> {
 
   @override
   void dispose() {
+    _debounce?.cancel();
     _textController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final accent = _accentColorForCode(_detectedResult.code);
+    final String statusBadgeText = _isNormalizing
+        ? 'AI thinking...'
+        : '${_usedAiNormalization ? 'AI • ' : ''}${_replacementBadges.length} expanded';
 
     return Scaffold(
-      body: Container(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              Color(0xFFEEF2FF),
-              Color(0xFFFDF2F8),
-              Color(0xFFECFEFF),
-            ],
-          ),
-        ),
-        child: Column(
-          children: [
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    Color(0xFF4F46E5),
-                    Color(0xFF7C3AED),
-                    Color(0xFF0EA5E9),
-                  ],
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black26,
-                    blurRadius: 8,
-                    offset: Offset(0, 3),
-                  ),
-                ],
-              ),
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.translate_rounded, color: Colors.white, size: 24),
-                  SizedBox(width: 10),
-                  Flexible(
-                    child: Text(
-                      'LokalTranslate',
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 0.3,
-                      ),
-                    ),
-                  ),
-                ],
+      backgroundColor: _lightSurface,
+      body: Column(
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
+            decoration: const BoxDecoration(
+              color: Color(0xFFEDE9FE),
+              border: Border(
+                bottom: BorderSide(color: Color(0xFFDDD6FE), width: 1.5),
               ),
             ),
-            Expanded(
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 720),
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Card(
-                          elevation: 4,
-                          shadowColor: Colors.indigo.withOpacity(0.15),
-                          color: Colors.white,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(18),
-                            side: BorderSide(color: Colors.indigo.shade100),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.all(20),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Container(
-                                      padding: const EdgeInsets.all(8),
-                                      decoration: BoxDecoration(
-                                        color: Colors.amber.shade100,
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                      child: Icon(
-                                        Icons.auto_awesome,
-                                        color: Colors.amber.shade800,
-                                        size: 20,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    const Expanded(
-                                      child: Text(
-                                        'Input Sentence & Chat Normalization',
-                                        style: TextStyle(
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 14),
-                                TextField(
-                                  controller: _textController,
-                                  onChanged: _onInputChanged,
-                                  maxLines: 2,
-                                  minLines: 1,
-                                  decoration: InputDecoration(
-                                    filled: true,
-                                    fillColor: const Color(0xFFF8FAFC),
-                                    hintText:
-                                        'Type chat shorthand like "今天xleh去, tp esok boleh"...',
-                                    enabledBorder: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(12),
-                                      borderSide: BorderSide(color: Colors.indigo.shade200),
-                                    ),
-                                    focusedBorder: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(12),
-                                      borderSide: const BorderSide(
-                                        color: Color(0xFF7C3AED),
-                                        width: 2,
-                                      ),
-                                    ),
-                                    suffixIcon: _textController.text.isNotEmpty
-                                        ? IconButton(
-                                            icon: const Icon(Icons.clear, color: Colors.pink),
-                                            tooltip: 'Clear text',
-                                            onPressed: _clearInput,
-                                          )
-                                        : null,
-                                  ),
-                                ),
-                                const SizedBox(height: 12),
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 8,
-                                  children: List.generate(_demoSamples.length, (i) {
-                                    return ActionChip(
-                                      label: Text(
-                                        _demoSamples[i],
-                                        style: const TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w500,
-                                        ),
-                                      ),
-                                      backgroundColor:
-                                          _chipColors[i % _chipColors.length],
-                                      side: BorderSide.none,
-                                      onPressed: () => _applySample(_demoSamples[i]),
-                                    );
-                                  }),
-                                ),
-                                const SizedBox(height: 16),
-                                Container(
-                                  width: double.infinity,
-                                  padding: const EdgeInsets.all(14),
-                                  decoration: BoxDecoration(
-                                    color: Colors.amber.shade50,
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(
-                                      color: Colors.amber.shade300,
-                                      width: 1.5,
-                                    ),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.spaceBetween,
-                                        children: [
-                                          Flexible(
-                                            child: Text(
-                                              'NORMALIZED TEXT',
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                letterSpacing: 0.8,
-                                                fontWeight: FontWeight.bold,
-                                                color: Colors.amber.shade900,
-                                              ),
-                                            ),
-                                          ),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 10,
-                                              vertical: 3,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: Colors.amber.shade800,
-                                              borderRadius: BorderRadius.circular(20),
-                                            ),
-                                            child: Text(
-                                              '${_replacementBadges.length} expanded',
-                                              style: const TextStyle(
-                                                color: Colors.white,
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.bold,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 6),
-                                      Text(
-                                        _normalizedText.isEmpty
-                                            ? 'Waiting for chat input...'
-                                            : _normalizedText,
-                                        style: const TextStyle(
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                      if (_replacementBadges.isNotEmpty) ...[
-                                        const SizedBox(height: 8),
-                                        Wrap(
-                                          spacing: 6,
-                                          runSpacing: 6,
-                                          children: _replacementBadges
-                                              .map((badge) => Container(
-                                                    padding: const EdgeInsets.symmetric(
-                                                      horizontal: 8,
-                                                      vertical: 3,
-                                                    ),
-                                                    decoration: BoxDecoration(
-                                                      color: Colors.white,
-                                                      borderRadius:
-                                                          BorderRadius.circular(8),
-                                                      border: Border.all(
-                                                        color: Colors.amber.shade300,
-                                                      ),
-                                                    ),
-                                                    child: Text(
-                                                      badge,
-                                                      style: TextStyle(
-                                                        fontSize: 12,
-                                                        fontWeight: FontWeight.w600,
-                                                        color: Colors.amber.shade900,
-                                                      ),
-                                                    ),
-                                                  ))
-                                              .toList(),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(height: 14),
-                                Container(
-                                  width: double.infinity,
-                                  padding: const EdgeInsets.all(14),
-                                  decoration: BoxDecoration(
-                                    color: accent.withOpacity(0.08),
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(
-                                      color: accent.withOpacity(0.35),
-                                      width: 1.5,
-                                    ),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.spaceBetween,
-                                        children: [
-                                          Flexible(
-                                            child: Text(
-                                              'DETECTED INPUT LANGUAGE',
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                letterSpacing: 0.8,
-                                                fontWeight: FontWeight.bold,
-                                                color: accent,
-                                              ),
-                                            ),
-                                          ),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 10,
-                                              vertical: 3,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: accent,
-                                              borderRadius: BorderRadius.circular(20),
-                                            ),
-                                            child: Text(
-                                              _detectedResult.code,
-                                              style: const TextStyle(
-                                                color: Colors.white,
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.bold,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 6),
-                                      Text(
-                                        _detectedResult.label,
-                                        style: const TextStyle(
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        _detectedResult.details,
-                                        style: TextStyle(
-                                          fontSize: 13,
-                                          color: Colors.grey.shade800,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
+            child: const Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.translate_rounded, color: _primaryPurple, size: 26),
+                SizedBox(width: 10),
+                Flexible(
+                  child: Text(
+                    'LokalTranslate',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Color(0xFF3B0764),
+                      fontSize: 21,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 0.3,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 740),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Card(
+                        elevation: 2,
+                        shadowColor: _primaryPurple.withOpacity(0.10),
+                        color: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(18),
+                          side: const BorderSide(color: Color(0xFFE9D5FF)),
                         ),
-                        const SizedBox(height: 20),
-                        Card(
-                          elevation: 4,
-                          shadowColor: Colors.teal.withOpacity(0.18),
-                          color: Colors.white,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(18),
-                            side: BorderSide(color: Colors.teal.shade200),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.all(20),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Container(
-                                      padding: const EdgeInsets.all(8),
-                                      decoration: BoxDecoration(
-                                        color: Colors.teal.shade100,
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                      child: Icon(
-                                        Icons.psychology_alt_rounded,
-                                        color: Colors.teal.shade800,
-                                        size: 22,
-                                      ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(20),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.all(8),
+                                    decoration: BoxDecoration(
+                                      color: _softLavender,
+                                      borderRadius: BorderRadius.circular(10),
                                     ),
-                                    const SizedBox(width: 10),
-                                    const Expanded(
-                                      child: Text(
-                                        'Contextual Translation',
-                                        style: TextStyle(
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 14),
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 8,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  children: [
-                                    const Text(
-                                      'Context Tone:',
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    ChoiceChip(
-                                      label: const Text('Casual Chat'),
-                                      selected: _selectedTone == 'casual',
-                                      selectedColor: Colors.teal.shade200,
-                                      onSelected: (selected) {
-                                        if (selected) {
-                                          setState(() => _selectedTone = 'casual');
-                                          _onInputChanged(_textController.text);
-                                        }
-                                      },
-                                    ),
-                                    ChoiceChip(
-                                      label: const Text('Formal / Workplace'),
-                                      selected: _selectedTone == 'formal',
-                                      selectedColor: Colors.indigo.shade200,
-                                      onSelected: (selected) {
-                                        if (selected) {
-                                          setState(() => _selectedTone = 'formal');
-                                          _onInputChanged(_textController.text);
-                                        }
-                                      },
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 14),
-                                Container(
-                                  width: double.infinity,
-                                  padding: const EdgeInsets.all(14),
-                                  decoration: BoxDecoration(
-                                    gradient: LinearGradient(
-                                      colors: [
-                                        Colors.teal.shade50,
-                                        Colors.cyan.shade50,
-                                      ],
-                                    ),
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(
-                                      color: Colors.teal.shade300,
-                                      width: 1.5,
+                                    child: const Icon(
+                                      Icons.auto_awesome,
+                                      color: _primaryPurple,
+                                      size: 20,
                                     ),
                                   ),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.spaceBetween,
-                                        children: [
-                                          Flexible(
-                                            child: Text(
-                                              'CONTEXTUAL TRANSLATION (${_languageConfig.selectedLanguageName.toUpperCase()})',
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                letterSpacing: 0.8,
-                                                fontWeight: FontWeight.bold,
-                                                color: Colors.teal.shade900,
-                                              ),
-                                            ),
-                                          ),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 10,
-                                              vertical: 3,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: Colors.teal.shade700,
-                                              borderRadius: BorderRadius.circular(20),
-                                            ),
-                                            child: Text(
-                                              _selectedTone == 'formal'
-                                                  ? 'Formal'
-                                                  : 'Casual',
-                                              style: const TextStyle(
-                                                color: Colors.white,
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.bold,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
+                                  const SizedBox(width: 10),
+                                  const Expanded(
+                                    child: Text(
+                                      'Input Sentence & Chat Normalization',
+                                      style: TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.bold,
+                                        color: Color(0xFF1F2937),
                                       ),
-                                      const SizedBox(height: 8),
-                                      Text(
-                                        _translationResult == null ||
-                                                _translationResult!
-                                                    .translatedText.isEmpty
-                                            ? 'Enter or tap a sentence above to generate contextual translation...'
-                                            : _translationResult!.translatedText,
-                                        style: const TextStyle(
-                                          fontSize: 17,
-                                          fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 14),
+                              TextField(
+                                controller: _textController,
+                                onChanged: _onInputChanged,
+                                maxLines: 2,
+                                minLines: 1,
+                                decoration: InputDecoration(
+                                  filled: true,
+                                  fillColor: Colors.white,
+                                  hintText:
+                                      'Type chat shorthand like "今天xleh去, tp esok boleh"...',
+                                  enabledBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                    borderSide: const BorderSide(
+                                      color: Color(0xFFD8B4FE),
+                                    ),
+                                  ),
+                                  focusedBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                    borderSide: const BorderSide(
+                                      color: _primaryPurple,
+                                      width: 2,
+                                    ),
+                                  ),
+                                  suffixIcon: _textController.text.isNotEmpty
+                                      ? IconButton(
+                                          icon: const Icon(
+                                            Icons.clear,
+                                            color: _primaryPurple,
+                                          ),
+                                          tooltip: 'Clear text',
+                                          onPressed: _clearInput,
+                                        )
+                                      : null,
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: List.generate(_demoSamples.length, (i) {
+                                  return ActionChip(
+                                    label: Text(
+                                      _demoSamples[i],
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w500,
+                                        color: Color(0xFF4C1D95),
+                                      ),
+                                    ),
+                                    backgroundColor: _softLavender,
+                                    side: const BorderSide(
+                                      color: Color(0xFFDDD6FE),
+                                    ),
+                                    onPressed: () =>
+                                        _applySample(_demoSamples[i]),
+                                  );
+                                }),
+                              ),
+                              const SizedBox(height: 16),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
+                                  color: _lightSurface,
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(
+                                    color: const Color(0xFFD8B4FE),
+                                    width: 1.5,
+                                  ),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        const Flexible(
+                                          child: Text(
+                                            'NORMALIZED TEXT',
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              letterSpacing: 0.8,
+                                              fontWeight: FontWeight.bold,
+                                              color: _primaryPurple,
+                                            ),
+                                          ),
                                         ),
-                                      ),
-                                      if (_translationResult != null &&
-                                          _translationResult!
-                                              .culturalNote.isNotEmpty) ...[
-                                        const SizedBox(height: 8),
-                                        Row(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Icon(
-                                              Icons.info_outline_rounded,
-                                              size: 16,
-                                              color: Colors.teal.shade800,
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: _primaryPurple,
+                                            borderRadius:
+                                                BorderRadius.circular(20),
+                                          ),
+                                          child: Text(
+                                            statusBadgeText,
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.bold,
                                             ),
-                                            const SizedBox(width: 6),
-                                            Expanded(
-                                              child: Text(
-                                                _translationResult!.culturalNote,
-                                                style: TextStyle(
-                                                  fontSize: 12.5,
-                                                  fontStyle: FontStyle.italic,
-                                                  color: Colors.teal.shade900,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      _normalizedText.isEmpty
+                                          ? 'Waiting for chat input...'
+                                          : _normalizedText,
+                                      style: const TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.bold,
+                                        color: Color(0xFF1F2937),
+                                      ),
+                                    ),
+                                    if (_replacementBadges.isNotEmpty) ...[
+                                      const SizedBox(height: 8),
+                                      Wrap(
+                                        spacing: 6,
+                                        runSpacing: 6,
+                                        children: _replacementBadges
+                                            .map(
+                                              (badge) => Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 8,
+                                                  vertical: 3,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: Colors.white,
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                  border: Border.all(
+                                                    color: const Color(
+                                                      0xFFC084FC,
+                                                    ),
+                                                  ),
+                                                ),
+                                                child: Text(
+                                                  badge,
+                                                  style: const TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: _primaryPurple,
+                                                  ),
                                                 ),
                                               ),
-                                            ),
-                                          ],
-                                        ),
-                                      ],
+                                            )
+                                            .toList(),
+                                      ),
                                     ],
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
+                                  color: _softLavender.withOpacity(0.55),
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(
+                                    color: const Color(0xFFC4B5FD),
+                                    width: 1.5,
                                   ),
                                 ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 20),
-                        Card(
-                          elevation: 4,
-                          shadowColor: Colors.purple.withOpacity(0.15),
-                          color: Colors.white,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(18),
-                            side: BorderSide(color: Colors.purple.shade100),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.all(20),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Container(
-                                      padding: const EdgeInsets.all(8),
-                                      decoration: BoxDecoration(
-                                        color: Colors.pink.shade100,
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                      child: Icon(
-                                        Icons.tune_rounded,
-                                        color: Colors.pink.shade700,
-                                        size: 20,
+                                    Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        const Flexible(
+                                          child: Text(
+                                            'DETECTED INPUT LANGUAGE',
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              letterSpacing: 0.8,
+                                              fontWeight: FontWeight.bold,
+                                              color: _accentPurple,
+                                            ),
+                                          ),
+                                        ),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: _accentPurple,
+                                            borderRadius:
+                                                BorderRadius.circular(20),
+                                          ),
+                                          child: Text(
+                                            _detectedResult.code,
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      _detectedResult.label,
+                                      style: const TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.bold,
+                                        color: Color(0xFF1F2937),
                                       ),
                                     ),
-                                    const SizedBox(width: 10),
-                                    const Expanded(
-                                      child: Text(
-                                        'Target Language Settings',
-                                        style: TextStyle(
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.bold,
-                                        ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      _detectedResult.details,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color: Colors.grey.shade700,
                                       ),
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 14),
-                                LanguageSelectorWidget(
-                                  config: _languageConfig,
-                                  onLanguageChanged: (newCode) {
-                                    setState(() {
-                                      _languageConfig.setLanguage(newCode);
-                                    });
-                                    _onInputChanged(_textController.text);
-                                  },
-                                ),
-                                const SizedBox(height: 16),
-                                Container(
-                                  width: double.infinity,
-                                  padding: const EdgeInsets.all(14),
-                                  decoration: BoxDecoration(
-                                    gradient: LinearGradient(
-                                      colors: [
-                                        Colors.indigo.shade50,
-                                        Colors.purple.shade50,
-                                      ],
-                                    ),
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(
-                                      color: Colors.deepPurple.shade200,
-                                    ),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        'ACTIVE CONFIGURATION STATE',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          letterSpacing: 0.8,
-                                          fontWeight: FontWeight.bold,
-                                          color: Colors.deepPurple.shade700,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 8),
-                                      Text(
-                                        'Language Name: ${_languageConfig.selectedLanguageName}',
-                                        style: const TextStyle(fontSize: 15),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        'Target Language Code: "${_languageConfig.selectedLanguageCode}"',
-                                        style: const TextStyle(
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                      const SizedBox(height: 20),
+                      Card(
+                        elevation: 2,
+                        shadowColor: _primaryPurple.withOpacity(0.10),
+                        color: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(18),
+                          side: const BorderSide(color: Color(0xFFE9D5FF)),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(20),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.all(8),
+                                    decoration: BoxDecoration(
+                                      color: _softLavender,
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: const Icon(
+                                      Icons.psychology_alt_rounded,
+                                      color: _primaryPurple,
+                                      size: 22,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  const Expanded(
+                                    child: Text(
+                                      'Contextual Translation',
+                                      style: TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.bold,
+                                        color: Color(0xFF1F2937),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 14),
+                              LanguageSelectorWidget(
+                                config: _languageConfig,
+                                onLanguageChanged: (_) {
+                                  _onInputChanged(_textController.text);
+                                },
+                              ),
+                              const SizedBox(height: 14),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  const Text(
+                                    'Tone:',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF3B0764),
+                                    ),
+                                  ),
+                                  ChoiceChip(
+                                    label: const Text('Casual'),
+                                    selected: _selectedTone == 'casual',
+                                    selectedColor: const Color(0xFFDDD6FE),
+                                    backgroundColor: Colors.white,
+                                    side: const BorderSide(
+                                      color: Color(0xFFC4B5FD),
+                                    ),
+                                    onSelected: (selected) {
+                                      if (selected) {
+                                        setState(() => _selectedTone = 'casual');
+                                        _onInputChanged(_textController.text);
+                                      }
+                                    },
+                                  ),
+                                  ChoiceChip(
+                                    label: const Text('Formal'),
+                                    selected: _selectedTone == 'formal',
+                                    selectedColor: const Color(0xFFDDD6FE),
+                                    backgroundColor: Colors.white,
+                                    side: const BorderSide(
+                                      color: Color(0xFFC4B5FD),
+                                    ),
+                                    onSelected: (selected) {
+                                      if (selected) {
+                                        setState(() => _selectedTone = 'formal');
+                                        _onInputChanged(_textController.text);
+                                      }
+                                    },
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 14),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
+                                  color: _softLavender.withOpacity(0.6),
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(
+                                    color: const Color(0xFFC4B5FD),
+                                    width: 1.5,
+                                  ),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            'LOKALTRANSLATE SAYS... (${_languageConfig.selectedLanguageName.toUpperCase()})',
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              letterSpacing: 0.8,
+                                              fontWeight: FontWeight.bold,
+                                              color: _primaryPurple,
+                                            ),
+                                          ),
+                                        ),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: _primaryPurple,
+                                            borderRadius:
+                                                BorderRadius.circular(20),
+                                          ),
+                                          child: Text(
+                                            _selectedTone.toUpperCase(),
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      _translationResult?.translatedText ??
+                                          'Translation will appear here...',
+                                      style: const TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.bold,
+                                        color: Color(0xFF1F2937),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
